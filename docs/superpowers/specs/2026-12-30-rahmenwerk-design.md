@@ -157,9 +157,12 @@ strukturiert, dass es später als Vorlage für andere Entwickler und Kundenproje
 
 - **Rot:** vollständige Applikation mit eigener Datenbank, synthetischen Testdaten und allen
   Funktionen. Standardmäßig lokal per Docker Compose. Optional als geteilte Instanz auf einem
-  eigenen Server (Cloud-Server S/L) für Tester erreichbar. Keine echten Kundendaten; für Tests
-  mit realistischen Daten gibt es ein Anonymisierungs-Skript (Prod-Dump → Personenbezug entfernen →
-  Rot). Automatisierte Tests nutzen zusätzlich Wegwerf-Datenbanken.
+  eigenen Server (Cloud-Server S/L) für Tester erreichbar. Keine echten Kundendaten: Rot wird
+  ausschließlich mit synthetischen Testdaten (Fixtures/Factory-Methoden) gefüllt. Ein Weg für
+  anonymisierte Produktionsauszüge nach Rot ist ausdrücklich **nicht** Teil der ersten Version;
+  er kommt später als eigener, dokumentierter Vorgang mit klaren Vertrauensgrenzen (Erzeugung und
+  Anonymisierung auf dem Produktionsserver, verschlüsselte Übertragung, Löschprotokoll).
+  Automatisierte Tests nutzen zusätzlich Wegwerf-Datenbanken.
 - **Blau/Grün:** zwei Container derselben Anwendung auf dem Produktionsserver, die sich eine
   PostgreSQL-Datenbank, einen Medien-Speicher (Uploads) und das Sitzungs-Cookie-Geheimnis teilen.
   Eine Farbe ist die Standardfarbe, die andere ist die zuletzt ausgerollte bzw. vorherige Version.
@@ -181,17 +184,29 @@ Routing-Tabelle (Modelle im Django-App `routing`):
 - `RoutingOverride`: Benutzer → feste Farbe (Entwickler/Support; höchste Priorität).
 - `UserColorPreference`: Benutzer → Wunschfarbe (Selbstumschaltung).
 
-Auswahlreihenfolge pro Anfrage: Override → Nutzerpräferenz (nur wenn `allow_user_switch` und die
-Zielfarbe `*_ready` und freigegeben ist) → Standardfarbe. Ist die gewählte Farbe nicht bereit, wird
-auf die andere bereite Farbe ausgewichen und der Vorfall protokolliert.
+Auswahlreihenfolge pro Anfrage: Override → Nutzerpräferenz (nur wenn `allow_user_switch` gesetzt
+und die Zielfarbe `*_ready`) → Standardfarbe. Ist die gewählte Farbe nicht bereit, wird auf die
+andere bereite Farbe ausgewichen und der Vorfall protokolliert. `*_ready` setzt der Deploy-Job:
+wahr, sobald eine Farbe gesund mit dem Ziel-Release läuft; falsch, bevor sie ersetzt wird.
 
-- Der Entwickler schaltet global um, indem er `default_color` ändert (Schaltpult im Django-Admin
-  oder CI-Workflow `promote`), oder weist einzelne Nutzer per Override zu.
-- Nutzer können auf einer Seite `/switch` selbst wechseln, sofern freigeschaltet; dort werden
-  Version und Feedback-Möglichkeit angezeigt.
+- **Global umschalten:** Der Entwickler ändert `default_color` (Schaltpult im Django-Admin oder
+  CI-Workflow `promote`). Damit nutzen alle Nutzer ohne Override/Präferenz die neue Farbe.
+- **Beta-Zugang für ausgewählte Nutzer:** Der Entwickler legt für einzelne Nutzer einen
+  `RoutingOverride` auf die neue Farbe an. Overrides haben Vorrang vor Präferenz und Standardfarbe.
+- **Nutzer wechseln selbst:** Ist `allow_user_switch` aktiv, können Nutzer auf der Seite `/switch`
+  eine Präferenz für eine beliebige bereite Farbe setzen (dort werden Version und
+  Feedback-Möglichkeit angezeigt). Ohne Präferenz gilt die Standardfarbe.
 - Sitzungen liegen in der gemeinsamen Datenbank, daher bleibt eine Anmeldung beim Wechsel erhalten.
 - Beide Farben teilen sich einen Medien-Speicher (Docker-Volume bzw. später S3-kompatibler
   Speicher), damit Uploads unabhängig von der Farbe verfügbar sind.
+
+**Versionierung der Schaltstelle:** Die Schaltstelle ist ein eigenes, versioniertes Image mit
+eigenem Release-Zyklus, unabhängig von den App-Farben. Sie ist zustandslos und läuft in zwei
+Instanzen hinter Caddy (Lastverteilung), die nacheinander aktualisiert werden, sodass ein
+Gateway-Update keine Anfragen abbricht. Auch die Routing-Tabellen folgen der N-1-Regel: Änderungen
+daran sind additiv (Expand/Contract); die Schaltstelle fragt ausschließlich feste Spalten bzw.
+Sichten ab und verträgt zusätzliche Spalten. Reihenfolge bei Änderungen: zuerst Schaltstelle
+aktualisieren (die alte und neue Schemaversion versteht), dann Migration, dann App-Farben.
 
 ### 8.3 Datenbank und Rollen
 
@@ -245,8 +260,11 @@ Verbindliche Einzelregeln:
   dem Produktionsserver und in GitHub-Secrets der geschützten Production-Umgebung – nicht auf dem
   Entwicklungsrechner. Alle Produktionsvorgänge (Deploy, Promote, Rollback, Contract) laufen über
   GitHub-Workflows mit Freigabe; die KI kann sie nicht auslösen, ohne dass der Entwickler bestätigt.
-- **KI arbeitet nur in Rot:** Der Entwicklungs-MCP-Server verweigert alles außerhalb der
-  Rot-Markierung. Kein Produktions-MCP mit Schreibrechten.
+- **Entwicklungs-KI arbeitet nur in Rot:** Der Entwicklungs-MCP-Server verweigert alles außerhalb
+  der Rot-Markierung und hat keine Deploy- oder Produktionswerkzeuge. Der einzige KI-Zugriffsweg auf
+  die Produktion ist der Anwendungs-MCP (8.6): Er läuft in der App, prüft für jeden Aufruf die
+  Rechte des handelnden Benutzers, ist standardmäßig lesend und öffnet schreibende Werkzeuge nur,
+  wenn der Entwickler sie je Domäne ausdrücklich freischaltet.
 - **Soft-Delete und Historie:** Geschäftsobjekte werden nicht physisch gelöscht, sondern mit
   `deleted_at`/`deleted_by` markiert. Ein Audit-Protokoll (Append-only-Tabelle) zeichnet Anlegen,
   Ändern und Löschen mit Akteur, Zeit, Anfrage-ID und Vorher/Nachher-Diff auf. Endgültiges Löschen
@@ -256,8 +274,8 @@ Verbindliche Einzelregeln:
   Korrektur-Backfill behoben. Point-in-Time-Recovery ist der Notfallweg bei Datenverlust/Korruption,
   nicht das normale Zurückdrehen eines Releases. Ein Wiederherstellungstest wird regelmäßig
   automatisiert ausgeführt.
-- **Testdaten:** Rot enthält ausschließlich synthetische Daten oder anonymisierte Kopien
-  (`anonymize`-Kommando entfernt Namen, E-Mail-Adressen, Telefonnummern, Freitext-Personenbezug).
+- **Testdaten:** Rot enthält ausschließlich synthetische Daten aus Fixtures/Factory-Methoden.
+  Anonymisierte Produktionsauszüge sind nicht Teil der ersten Version (siehe 8.1).
 - **KI-Spielregeln (`AGENTS.md` + `docs/rules/`):** Workflow Test-zuerst, Tests und Typprüfung
   Pflicht, Migrationen nur in Rot, keine Secrets im Repository, keine direkten Änderungen an
   Produktionssystemen, Contract-Verfahren, Sicherheitscheckliste, Dokumentationspflicht.
@@ -275,11 +293,23 @@ Schutz: Umgebungsvariable `GBF_ENV=red` plus Prüfung der Datenbankmarkierung; v
 Geschäftsfunktionen werden als Werkzeuge registriert (Decorator mit Name, Beschreibung,
 Eingabeschema, benötigter Django-Berechtigung, `read_only` ja/nein, `dry_run`-Option). Jeder Aufruf
 läuft durch dieselbe Service-Schicht wie Web-Ansichten und spätere JSON-API, prüft die Rechte des
-angemeldeten Benutzers/Dienstkontos und wird protokolliert. Schreibende Werkzeuge sind pro Domäne
-ausdrücklich freizuschalten; destruktive Aktionen haben `dry_run` oder Bestätigung. Kein
-generisches SQL-Werkzeug in Produktion. Authentifizierung: OAuth (django-allauth IdP) oder
-scoped Bearer-Tokens für Dienstkonten; beides wird auf Django-Benutzer abgebildet.
-Werkzeuge werden nur additiv erweitert, damit bestehende Aufrufer nicht brechen.
+angemeldeten Benutzers/Dienstkontos und wird protokolliert. Der Endpunkt ist auch in Produktion
+aktiv:
+
+- **Lesende Werkzeuge** sind für berechtigte Benutzer und Dienstkonten verfügbar.
+- **Schreibende Werkzeuge** sind je Domäne standardmäßig gesperrt und werden vom Entwickler
+  ausdrücklich freigeschaltet (Konfiguration je Domäne, z. B. `MCP_WRITE_DOMAINS`). Destruktive
+  Aktionen (Löschen, Storno, Massenänderung) verlangen `dry_run` oder eine ausdrückliche
+  Bestätigung; endgültiges Löschen ist über MCP grundsätzlich nicht möglich.
+- Kein generisches SQL-Werkzeug. Werkzeuge werden nur additiv erweitert, damit bestehende
+  Aufrufer nicht brechen.
+
+**Authentifizierung des Anwendungs-MCP:** Vollständiges OAuth über den django-allauth-IdP
+(OAuth 2.1/OIDC mit Authorization Code + PKCE, dynamischer Client-Registrierung und
+Zustimmungsseite; Dienstkonten über den Client-Credentials-Grant). Scopes werden auf
+Django-Berechtigungen abgebildet; Tokens sind an den MCP-Endpunkt (Audience) gebunden, kurzlebig
+und widerrufbar. Jeder Aufruf wird mit Benutzer/Dienstkonto, Werkzeug und Ergebnis
+audit-protokolliert. Statische Bearer-Tokens sind in der ersten Version nicht vorgesehen.
 
 **Service-Schicht:** Geschäftslogik liegt in Service-Funktionen (`services.py` je Domäne), dünne
 Adapter sind Web-Ansicht, MCP-Werkzeug und API. Nur so gelten dieselben Regeln, Rechte und Tests
@@ -290,6 +320,8 @@ für alle Zugriffswege.
 - django-allauth: lokale Konten (E-Mail + Passwort, Passkeys/WebAuthn), optional Google OAuth
   (Client-ID/Secret per Umgebungsvariable; nur bei Bedarf aktiviert). MFA (TOTP/Passkeys) für
   Staff- und Admin-Konten verpflichtend.
+- OAuth-IdP: django-allauth IdP stellt die OAuth-Server-Funktionen für den Anwendungs-MCP bereit
+  (Clients, Scopes, Zustimmung, Token-Ausgabe und -Widerruf).
 - Rollen über Django-Gruppen und Berechtigungen; Berechtigungsprüfung in der Service-Schicht.
 - Sicherheitsgrundausstattung: HTTPS mit HSTS, sichere Cookies, CSRF-Schutz, CSP, Brute-Force-
   Sperre/Rate-Limits, sichere Passwortregeln, geschützte Admin-Oberfläche (MFA), keine
@@ -309,13 +341,15 @@ für alle Zugriffswege.
    referenziert) und startet den Deploy-Workflow (GitHub-Environment „production“, manuelle
    Freigabe).
 3. **Deploy-Schritte auf dem Server:**
-   a. Vorprüfungen: Backup-/WAL-Status, Contract-Sperre, geplante Migrationen anzeigen.
-   b. Expand-Migrationen mit `gbf_migrate` anwenden (N-1-kompatibel zur laufenden Farbe).
-   c. Inaktive Farbe mit neuem Image starten, Healthcheck (`/healthz` mit Version/Commit,
+   a. Falls die Schaltstelle geändert wurde: ihre beiden Instanzen nacheinander aktualisieren
+      (sie versteht alte und neue Routing-Tabellen).
+   b. Vorprüfungen: Backup-/WAL-Status, Contract-Sperre, geplante Migrationen anzeigen.
+   c. Expand-Migrationen mit `gbf_migrate` anwenden (N-1-kompatibel zur laufenden Farbe).
+   d. Inaktive Farbe mit neuem Image starten, Healthcheck (`/healthz` mit Version/Commit,
       DB-Verbindung, Migrationsstand) und Smoke-Tests.
-   d. Farbe als bereit markieren und Traffic umschalten (Standardfarbe ändern oder für
-      Beta-Nutzer freigeben).
-   e. Nach Beobachtungsphase alte Farbe für das nächste Release freigeben.
+   e. Farbe als bereit markieren und Traffic umschalten (Standardfarbe ändern oder
+      Beta-Overrides für ausgewählte Nutzer anlegen).
+   f. Nach Beobachtungsphase alte Farbe für das nächste Release freigeben.
 4. **Rollback:** Standardfarbe zurück auf die alte Farbe (sie läuft noch, Schema ist kompatibel).
    Fehler in Daten/Logik werden per Vorwärtskorrektur behoben.
 5. **Contract:** separat, frühestens ein Release später, mit Freigabe und nur wenn die alte Farbe
@@ -349,7 +383,7 @@ src/gbf/                       Django-Projekt und Framework-Apps
   accounts/                    Benutzer, Einladungen, Rechte
   audit/                       AuditLog, Soft-Delete-Basis
   routing/                     RoutingState, Overrides, Präferenzen, Schaltpult, /switch
-  mcpapp/                      MCP-Registry, /mcp-Endpunkt, Tokens
+  mcpapp/                      MCP-Registry, /mcp-Endpunkt, OAuth-Anbindung, Schreib-Freischaltung
   demo/                        kleine Beispiel-Domäne als lebende Dokumentation
 src/gateway/                   Schaltstelle (Proxy, Routing-Lookup)
 src/mcp_dev/                   Entwicklungs-MCP-Server (Red-only)
@@ -380,10 +414,10 @@ Geplanter erster Satz:
 |---|---|
 | `gbf-neues-feature` | Vom Wunsch zum fertigen Feature: Anforderungen klären, Datenmodell entwerfen, Test zuerst, Service-Schicht, Web-Ansicht/Template, ggf. MCP-Werkzeug, Prüfungen, Dokumentation. |
 | `gbf-schema-aendern` | Sichere Schemaänderung nach Expand/Backfill/Contract: passende Migrationsart wählen, Linter und Kompatibilitätstest, Backfill-Regeln, Contract nur mit Freigabe. |
-| `gbf-mcp-werkzeug` | Business-Funktion als Anwendungs-MCP-Werkzeug registrieren: Berechtigung, Eingabeschema, `read_only`/`dry_run`, Audit, Tests. |
+| `gbf-mcp-werkzeug` | Business-Funktion als Anwendungs-MCP-Werkzeug registrieren: Berechtigung, Eingabeschema, `read_only`/`dry_run`, Freischaltung schreibender Werkzeuge, Audit, Tests. |
 | `gbf-oberflaeche` | Neue Seite/Formular mit Django-Templates, HTMX und Bootstrap nach den Konventionen des Frameworks. |
 | `gbf-berechtigungen` | Rollen, Gruppen und Berechtigungen anlegen und in der Service-Schicht prüfen. |
-| `gbf-testdaten` | Rot mit synthetischen Daten füllen oder einen anonymisierten Prod-Auszug herstellen; niemals echte Daten in Rot. |
+| `gbf-testdaten` | Rot mit synthetischen Testdaten (Fixtures/Factory-Methoden) füllen und zurücksetzen; niemals echte Daten in Rot. |
 | `gbf-release-ausrollen` | Release vorbereiten und ausrollen: Prüfungen, Tag, Freigabe, Deploy, Smoke-Tests, Umschalten, Beobachtung, Rollback. |
 | `gbf-neue-installation` | Neue Kundeninstallation aus dem Template anlegen: Server, Domain/TLS, Secrets, Datenbank, Backup, Google OAuth (optional), erste Admin-Anmeldung. |
 | `gbf-backup-restore` | Backup-Status prüfen und eine Wiederherstellung (PITR/Offsite) nach Runbook durchführen oder testen. |
