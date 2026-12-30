@@ -16,8 +16,9 @@ gebaut und betrieben werden. Es liefert:
 - **MCP-Schnittstellen** für die KI während der Entwicklung (Red-only) und für die fertige Anwendung
   (Business-Tools mit Rechteprüfung),
 - **mitgelieferte Skills** (SKILL.md) für den Entwickler bzw. seinen KI-Agenten, die typische
-  Aufgaben der Business-Lösung (Feature, Schemaänderung, MCP-Werkzeug, Release, neue Installation,
-  Restore) Schritt für Schritt nach den Rahmenregeln führen,
+  Aufgaben der Business-Lösung (erste Schritte, Geschäftsregeln, Datenmodell, Feature,
+  Schemaänderung, Oberfläche, MCP-Werkzeug, Release, neue Installation inkl. Alfahosting, Restore)
+  Schritt für Schritt nach den Rahmenregeln führen,
 - verbindliche **Regeln und automatische Prüfungen** für Schema- und Logikänderungen, die verhindern,
   dass Nutzdaten durch KI oder Releases beschädigt werden,
 - **Backup und Point-in-Time-Recovery** mit kurzem RPO, Offsite-Kopie und Restore-Tests,
@@ -389,7 +390,10 @@ src/gateway/                   Schaltstelle (Proxy, Routing-Lookup)
 src/mcp_dev/                   Entwicklungs-MCP-Server (Red-only)
 .opencode/skills/gbf-*/        Mitgelieferte Skills (SKILL.md je Aufgabe, kanonischer Ort)
 deploy/                        compose.prod.yml, compose.red.yml, caddy/, pgbackrest/, scripts/
-docs/                          Architektur, Regeln (rules/), Runbooks, Skill-Vorlage, Design-Dokumente
+docs/                          Architektur, Regeln (rules/), Runbooks (inkl. alfahosting.md),
+                               Vorlagen (vorlagen/: business-brief, entitaet, geschaeftsregel),
+                               Skill-Vorlage (skills/vorlage/), Design-Dokumente;
+                               docs/business/ entsteht pro Kunde über gbf-erste-schritte
 tests/
 .github/workflows/             ci.yml, release.yml, deploy.yml, promote.yml
 ```
@@ -412,15 +416,38 @@ Geplanter erster Satz:
 
 | Skill | Zweck |
 |---|---|
+| `gbf-erste-schritte` | **Onboarding-Leitfaden für den Start einer neuen Business-Lösung.** Führt vom leeren Template zum ersten durchgehenden Stand: Ziel und Rollen klären, erste Entität mit `gbf-datenmodell` beschreiben, erste Geschäftsregel mit `gbf-geschaeftsregeln` formulieren, erste Seite mit ersten Buttons/Formularen über `gbf-oberflaeche` und `gbf-berechtigungen` bauen, optional MCP-Werkzeug, Testdaten und Test in Rot, erste Inbetriebnahme auf Alfahosting über `gbf-neue-installation`. Schreibt die Ergebnisse laufend nach `docs/business/` und baut zuerst einen dünnen durchgehenden Faden (eine Entität, eine Regel, eine Seite, ein Button), bevor verbreitert wird. |
+| `gbf-geschaeftsregeln` | Businessregeln im Dialog mit dem Entwickler formulieren und in eine Regel-Tabelle überführen (ID, Bedingung, Verhalten, Berechtigung, Beispiele, Akzeptanztest); danach Umsetzung in der Service-Schicht mit Test zuerst. Unterscheidet Validierungs-, Berechtigungs- und Ablaufregeln. |
+| `gbf-datenmodell` | Entitäten für die Datenbank im Dialog beschreiben: Zweck, Felder mit Typ/Nullable/Default, Beziehungen, Eindeutigkeit, Status/Lebenszyklus, Löschverhalten, Berechtigungen, Beispieldaten; Übersetzung in Django-Modell und Migration über `gbf-schema-aendern`. |
 | `gbf-neues-feature` | Vom Wunsch zum fertigen Feature: Anforderungen klären, Datenmodell entwerfen, Test zuerst, Service-Schicht, Web-Ansicht/Template, ggf. MCP-Werkzeug, Prüfungen, Dokumentation. |
 | `gbf-schema-aendern` | Sichere Schemaänderung nach Expand/Backfill/Contract: passende Migrationsart wählen, Linter und Kompatibilitätstest, Backfill-Regeln, Contract nur mit Freigabe. |
 | `gbf-mcp-werkzeug` | Business-Funktion als Anwendungs-MCP-Werkzeug registrieren: Berechtigung, Eingabeschema, `read_only`/`dry_run`, Freischaltung schreibender Werkzeuge, Audit, Tests. |
-| `gbf-oberflaeche` | Neue Seite/Formular mit Django-Templates, HTMX und Bootstrap nach den Konventionen des Frameworks. |
+| `gbf-oberflaeche` | Neue Seite/Formular mit ersten Buttons und Aktionen mit Django-Templates, HTMX und Bootstrap nach den Konventionen des Frameworks. |
 | `gbf-berechtigungen` | Rollen, Gruppen und Berechtigungen anlegen und in der Service-Schicht prüfen. |
 | `gbf-testdaten` | Rot mit synthetischen Testdaten (Fixtures/Factory-Methoden) füllen und zurücksetzen; niemals echte Daten in Rot. |
-| `gbf-release-ausrollen` | Release vorbereiten und ausrollen: Prüfungen, Tag, Freigabe, Deploy, Smoke-Tests, Umschalten, Beobachtung, Rollback. |
-| `gbf-neue-installation` | Neue Kundeninstallation aus dem Template anlegen: Server, Domain/TLS, Secrets, Datenbank, Backup, Google OAuth (optional), erste Admin-Anmeldung. |
+| `gbf-release-ausrollen` | Release vorbereiten und ausrollen: Prüfungen, Tag, Freigabe, Deploy, Smoke-Tests, Umschalten, Beobachtung, Rollback; verweist bei Alfahosting auf das Runbook `docs/runbooks/alfahosting.md`. |
+| `gbf-neue-installation` | Neue Kundeninstallation aus dem Template anlegen: Server, Domain/TLS, Secrets, Datenbank, Backup, Google OAuth (optional), erste Admin-Anmeldung; folgt bei Alfahosting Schritt für Schritt dem Runbook `docs/runbooks/alfahosting.md` (Cloud-Server M, Kundencenter, SSH-Zugang, Docker, DNS, Inbetriebnahme, Prüfpunkte). |
 | `gbf-backup-restore` | Backup-Status prüfen und eine Wiederherstellung (PITR/Offsite) nach Runbook durchführen oder testen. |
+
+**Leitfaden für die ersten Schritte (`gbf-erste-schritte`):** Der Skill begleitet den Entwickler
+Frage für Frage und in fester Reihenfolge: (1) Ziel, Benutzer und Rollen in
+`docs/business/01-ziel.md` festhalten, (2) erste Entitäten mit `gbf-datenmodell` in
+`docs/business/02-entitaeten.md` beschreiben, (3) erste Geschäftsregeln mit
+`gbf-geschaeftsregeln` in `docs/business/03-regeln.md` formulieren, (4) erste Seiten mit Buttons
+und Formularen (`gbf-oberflaeche`) und Berechtigungen (`gbf-berechtigungen`) bauen, (5) optional
+ein MCP-Werkzeug ergänzen, (6) Testdaten erzeugen und in Rot mit Testern durchspielen, (7) mit
+`gbf-neue-installation` auf Alfahosting in Betrieb nehmen. Jeder Schritt endet mit einer
+Prüfung (Test, Klick in Rot oder Healthcheck) und einem Verweis auf den nächsten Skill. Für die
+Rohvorlagen liegen `docs/vorlagen/business-brief.md`, `entity.md` und `geschaeftsregel.md` bei.
+
+**Alfahosting-Begleitung:** Das Runbook `docs/runbooks/alfahosting.md` beschreibt den konkreten
+Weg für unseren Standardhoster: Cloud-Server bestellen und im Kundencenter einrichten, SSH-Zugang
+und Härtung, Docker installieren, Domain/DNS und TLS, Secrets, PostgreSQL und pgBackRest-Offsite-
+Backup, GitHub-Umgebung und Deploy-Zugang, erste Inbetriebnahme mit Admin-Anmeldung und
+`/healthz`-Prüfung, wiederkehrende Releases über `gbf-release-ausrollen` sowie Rückwechsel und
+Restore-Test. `gbf-neue-installation` und `gbf-release-ausrollen` laden den Entwickler bzw. den
+KI-Agenten ausdrücklich ein, dieses Runbook zu befolgen; andere Hoster sind möglich, haben aber
+kein eigenes Runbook.
 
 Regeln für die Skills selbst:
 
